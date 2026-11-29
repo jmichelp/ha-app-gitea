@@ -26,7 +26,7 @@ fi
 
 # Remount /sys/fs/cgroup read-write if Supervisor mounted it read-only, then enable cgroup v2 nesting
 if [ -d /sys/fs/cgroup ]; then
-    mount -o remount,rw /sys/fs/cgroup 2>/dev/null || true
+    mount -o remount,rw /sys/fs/cgroup 2>/dev/null || mount -o remount,bind,rw /sys/fs/cgroup 2>/dev/null || true
 fi
 if [ -f /sys/fs/cgroup/cgroup.controllers ] && [ -w /sys/fs/cgroup ]; then
     mkdir -p /sys/fs/cgroup/init 2>/dev/null || true
@@ -41,9 +41,19 @@ if [ -f /sys/fs/cgroup/cgroup.controllers ] && [ -w /sys/fs/cgroup ]; then
     fi
 fi
 
-# Allow ip_forward configuration if currently disabled and /proc/sys is read-only
-if [ -f /proc/sys/net/ipv4/ip_forward ] && [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 1)" = "0" ]; then
-    mount -o remount,rw /proc/sys 2>/dev/null || true
+# Make /proc/sys read-write (HA Supervisor runs containers without --privileged,
+# leaving /proc/sys bind-mounted read-only, which blocks libnetwork from writing
+# per-interface sysctls such as net.ipv6.conf.eth0.disable_ipv6).
+if awk '$2 == "/proc/sys" && $4 ~ /(^|,)ro(,|$)/ { found=1 } END { exit !found }' /proc/mounts 2>/dev/null; then
+    mount -o remount,bind,rw /proc/sys 2>/dev/null || mount -o remount,rw /proc/sys 2>/dev/null || true
+    if awk '$2 == "/proc/sys" && $4 ~ /(^|,)ro(,|$)/ { found=1 } END { exit !found }' /proc/mounts 2>/dev/null; then
+        umount /proc/sys 2>/dev/null || true
+    fi
+    if awk '$2 == "/proc/sys" && $4 ~ /(^|,)ro(,|$)/ { found=1 } END { exit !found }' /proc/mounts 2>/dev/null; then
+        bashio::log.warning "/proc/sys is still mounted read-only; container networking sysctls may fail."
+    else
+        bashio::log.info "Remounted /proc/sys read-write for nested container networking."
+    fi
 fi
 
 # Mark root mount propagation shared for nested container mounts

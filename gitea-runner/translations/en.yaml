@@ -4,7 +4,10 @@ configuration:
     description: URL of your Gitea instance (e.g. `https://gitea.example.com` or `http://homeassistant.local:3000`).
   registration_token:
     name: Registration Token
-    description: Runner registration token generated in Gitea (`Site Administration` → `Actions` → `Runners` → `Create new runner`, or at org/repo level). Required on first start or when changing `instance_url`; may be left empty once registered.
+    description: Runner registration token generated in Gitea (`Site Administration` → `Actions` → `Runners` → `Create new runner`, or at org/repo level). Required on first start, when changing `instance_url`, or when `force_reregister` is enabled; may be left empty once registered.
+  force_reregister:
+    name: Force Re-Register Runner
+    description: Delete existing runner credentials (`/data/.runner`) and re-register on startup using `registration_token` (useful when switching from a repo-level token to a global/user/org token). Disable again after registration succeeds.
   runner_name:
     name: Runner Name
     description: Display name for this runner in Gitea Actions.

@@ -202,7 +202,14 @@ chmod 600 /data/config.yaml 2>/dev/null || true
 RUNNER_FILE="/data/.runner"
 NEED_REGISTER="false"
 
-if [ -s "${RUNNER_FILE}" ]; then
+if bashio::config.true 'force_reregister'; then
+    bashio::log.warning "force_reregister is enabled; deleting existing registration state to re-register with ${INSTANCE_URL}."
+    if [ -z "${REGISTRATION_TOKEN}" ]; then
+        bashio::exit.nok "force_reregister is enabled, but registration_token is empty. Provide a registration token to re-register."
+    fi
+    rm -f "${RUNNER_FILE}"
+    NEED_REGISTER="true"
+elif [ -s "${RUNNER_FILE}" ]; then
     REGISTERED_ADDR=$(jq -r '.address // empty' "${RUNNER_FILE}" 2>/dev/null || true)
     if [ -n "${REGISTERED_ADDR}" ] && [ "${REGISTERED_ADDR%/}" != "${INSTANCE_URL%/}" ]; then
         bashio::log.info "Configured instance_url (${INSTANCE_URL}) differs from registered address (${REGISTERED_ADDR})."
@@ -257,6 +264,9 @@ if [ "${NEED_REGISTER}" = "true" ]; then
         bashio::exit.nok "Failed to register Gitea Runner after ${MAX_ATTEMPTS} attempts."
     fi
     bashio::log.info "Gitea Runner registered successfully."
+    if bashio::config.true 'force_reregister'; then
+        bashio::log.warning "Remember to disable 'force_reregister' in the app configuration so the runner does not re-register on every restart."
+    fi
 fi
 
 chmod 600 "${RUNNER_FILE}" 2>/dev/null || true

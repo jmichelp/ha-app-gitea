@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/add-ons/configuration#add-on-config
 name: Gitea Runner
-version: "0.1.0"
+version: "0.1.1"
 slug: gitea-runner
 description: Self-hosted Gitea Actions runner with isolated Docker-in-Docker to execute CI/CD workflows
 url: "https://github.com/jmichelp/ha-app-gitea"
@@ -11,12 +11,9 @@ init: false
 apparmor: false
 timeout: 30
 privileged:
-  - AUDIT_WRITE
   - DAC_READ_SEARCH
-  - MKNOD
   - NET_ADMIN
   - NET_RAW
-  - SETFCAP
   - SYS_ADMIN
   - SYS_PTRACE
   - SYS_RESOURCE
@@ -29,6 +26,7 @@ backup_exclude:
 options:
   instance_url: "http://homeassistant.local:3000"
   registration_token: ""
+  force_reregister: false
   runner_name: "homeassistant-runner"
   labels:
     - "ubuntu-latest:docker://docker.gitea.com/runner-images:ubuntu-latest"
@@ -52,6 +50,7 @@ options:
 schema:
   instance_url: url
   registration_token: password?
+  force_reregister: bool
   runner_name: str
   labels:
     - str
