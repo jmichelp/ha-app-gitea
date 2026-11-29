@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check upstream Alpine package versions for all packages installed in Dockerfile."""
+"""Check upstream Alpine package (and pinned release binary) versions for an app Dockerfile."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import re
 import shlex
 import subprocess
 import sys
-from dataclasses import dataclass
+import urllib.request
+from dataclasses import dataclass, field
 
 APK_PKG_VER_RE = re.compile(r"^(?P<name>.+)-(?P<version>[0-9][^-]*-r[0-9]+)$")
 APK_PROVIDER_LINE_RE = re.compile(r"^<(?P<req>[^>]+)>\s+(?P<pkgver>\S+)")
@@ -25,10 +26,7 @@ APK_SIM_TWO_RE = re.compile(
 PKG_SPEC_NAME_RE = re.compile(r"^([A-Za-z0-9_.+-]+)")
 
 DEFAULT_BASE_IMAGE = "ghcr.io/home-assistant/base:latest"
-DEFAULT_DEPLOYED_IMAGES = [
-    "ghcr.io/jmichelp/app-gitea:latest",
-    "ghcr.io/jmichelp/app-gitea:amd64-latest",
-]
+GITEA_RUNNER_LATEST_RELEASE_URL = "https://gitea.com/api/v1/repos/gitea/runner/releases/latest"
 
 APK_GLOBAL_VALUE_FLAGS = {
     "-p",
@@ -55,6 +53,7 @@ class DockerfileSpec:
     package_specs: list[str]
     package_names: list[str]
     upgrade: bool
+    args: dict[str, str] = field(default_factory=dict)
 
 
 def strip_pkg_spec(spec: str) -> str:
@@ -67,8 +66,18 @@ def strip_pkg_spec(spec: str) -> str:
     return match.group(1) if match else ""
 
 
+def read_config_image(config_path: str) -> str | None:
+    """Extract the container image name from <app>/config.yaml."""
+    if not os.path.exists(config_path):
+        return None
+    with open(config_path, "r", encoding="utf-8") as f:
+        content = f.read()
+    m = re.search(r'^image:\s*["\']?([^"\'\s#]+)["\']?', content, re.MULTILINE)
+    return m.group(1) if m else None
+
+
 def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
-    """Parse final build stage of Dockerfile to find base image and installed apk packages."""
+    """Parse final build stage of Dockerfile to find base image, ARGs, and installed apk packages."""
     with open(dockerfile_path, "r", encoding="utf-8") as f:
         raw_lines = f.readlines()
 
@@ -80,7 +89,6 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
         if not current and (not stripped or stripped.startswith("#")):
             continue
         if stripped.startswith("#"):
-            # Comment inside a multiline RUN continuation
             continue
         if stripped.endswith("\\"):
             current += stripped[:-1] + " "
@@ -93,6 +101,7 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
         instructions.append(current.strip())
 
     args: dict[str, str] = {}
+    stage_args: dict[str, str] = {}
     base_image = DEFAULT_BASE_IMAGE
     stage_specs: list[str] = []
     virtual_groups: dict[str, list[str]] = {}
@@ -108,17 +117,20 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
         if keyword == "ARG":
             if "=" in rest:
                 key, val = rest.split("=", 1)
-                args[key.strip()] = val.strip().strip("\"'")
+                k = key.strip()
+                v = val.strip().strip("\"'")
+                args[k] = v
+                stage_args[k] = v
             continue
 
         if keyword == "FROM":
-            # New build stage resets stage-local packages
+            # New build stage resets stage-local packages and stage ARGs
             stage_specs = []
+            stage_args = {}
             virtual_groups = {}
             deleted_names = set()
             upgrade = False
             tokens = rest.split()
-            # Skip optional --platform=...
             idx = 0
             while idx < len(tokens) and tokens[idx].startswith("--"):
                 idx += 1
@@ -144,7 +156,6 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
         if not run_cmd:
             continue
 
-        # Split chained shell commands (&&, ||, ;)
         subcommands = re.split(r"\s*(?:&&|\|\||;)\s*", run_cmd)
         for subcmd in subcommands:
             subcmd = subcmd.strip()
@@ -157,7 +168,6 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
             if not tokens or tokens[0] != "apk":
                 continue
 
-            # Walk global options to find apk subcommand
             i = 1
             while i < len(tokens) and tokens[i].startswith("-"):
                 flag = tokens[i]
@@ -199,7 +209,6 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
                         else:
                             i += 1
                         continue
-                    # Skip redirections or variable expansions
                     if tok.startswith((">", "<", "$")) or tok.endswith(".apk"):
                         i += 1
                         continue
@@ -230,7 +239,6 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
                             deleted_names.add(dname)
                     i += 1
 
-    # Deduplicate while preserving Dockerfile order, excluding deleted packages
     package_specs: list[str] = []
     package_names: list[str] = []
     seen: set[str] = set()
@@ -242,11 +250,14 @@ def parse_dockerfile(dockerfile_path: str) -> DockerfileSpec:
         package_specs.append(spec)
         package_names.append(name)
 
+    merged_args = dict(args)
+    merged_args.update(stage_args)
     return DockerfileSpec(
         base_image=base_image,
         package_specs=package_specs,
         package_names=package_names,
         upgrade=upgrade,
+        args=merged_args,
     )
 
 
@@ -315,6 +326,21 @@ def split_sections(output: str) -> dict[str, str]:
 
 def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, text=True, capture_output=True, check=check)
+
+
+def fetch_latest_gitea_runner_version(api_url: str = GITEA_RUNNER_LATEST_RELEASE_URL) -> str:
+    """Fetch the latest stable gitea-runner release tag from gitea.com (without leading 'v')."""
+    req = urllib.request.Request(
+        api_url,
+        headers={"Accept": "application/json", "User-Agent": "ha-app-gitea-upstream-check"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    tag = str(data.get("tag_name") or "").strip()
+    version = tag.lstrip("v")
+    if not version:
+        raise RuntimeError(f"Could not determine latest gitea-runner version from {api_url}")
+    return version
 
 
 def inspect_upstream(spec: DockerfileSpec) -> tuple[dict[str, tuple[str, str]], dict[str, set[str]]]:
@@ -394,13 +420,15 @@ def inspect_upstream(spec: DockerfileSpec) -> tuple[dict[str, tuple[str, str]], 
 def inspect_deployed(
     candidate_images: list[str],
     changelog_path: str,
+    primary_pkg: str,
+    pinned_primary_version: str | None = None,
 ) -> tuple[dict[str, str], str | None, str | None]:
     """
-    Inspect the currently deployed Docker image for installed Alpine packages.
+    Inspect the currently deployed Docker image for installed Alpine packages and binary version.
 
     Returns:
         deployed_all: {concrete_pkg_name: version} from `apk list -I` (empty if unavailable)
-        gitea_fallback: fallback gitea version from `gitea --version` or CHANGELOG.md if apk unavailable
+        primary_fallback: deployed version of primary_pkg from binary/Dockerfile/CHANGELOG
         pulled_image: image tag that was successfully pulled (or None)
     """
     pulled_image: str | None = None
@@ -411,7 +439,7 @@ def inspect_deployed(
             break
 
     deployed_all: dict[str, str] = {}
-    gitea_fallback: str | None = None
+    primary_fallback: str | None = None
 
     if pulled_image:
         print(f"Inspecting deployed image {pulled_image}...")
@@ -422,7 +450,24 @@ def inspect_deployed(
         if res.returncode == 0:
             deployed_all = parse_apk_list_installed(res.stdout)
 
-        if not deployed_all:
+        if primary_pkg == "gitea-runner":
+            runner_res = run_cmd(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--entrypoint",
+                    "/usr/local/bin/gitea-runner",
+                    pulled_image,
+                    "--version",
+                ],
+                check=False,
+            )
+            if runner_res.returncode == 0:
+                m = re.search(r"version\s+v?([0-9][^\s]*)", runner_res.stdout)
+                if m:
+                    primary_fallback = m.group(1)
+        elif not deployed_all and primary_pkg == "gitea":
             gitea_res = run_cmd(
                 ["docker", "run", "--rm", "--entrypoint", "gitea", pulled_image, "--version"],
                 check=False,
@@ -430,17 +475,25 @@ def inspect_deployed(
             if gitea_res.returncode == 0:
                 m = re.search(r"Gitea version\s+(\S+)", gitea_res.stdout)
                 if m:
-                    gitea_fallback = m.group(1)
+                    primary_fallback = m.group(1)
 
-    if not deployed_all and not gitea_fallback and os.path.exists(changelog_path):
-        print(f"Docker image unavailable, checking {changelog_path} for last Gitea version...")
+    if primary_fallback is None and pinned_primary_version:
+        primary_fallback = pinned_primary_version
+
+    if not deployed_all and not primary_fallback and os.path.exists(changelog_path):
+        print(f"Docker image unavailable, checking {changelog_path} for last version...")
         with open(changelog_path, "r", encoding="utf-8") as f:
             content = f.read()
-        m = re.search(r"Update Gitea to\s+([^\s]+)", content)
+        pattern = (
+            r"Update Gitea Runner to\s+([^\s]+)"
+            if primary_pkg == "gitea-runner"
+            else r"Update Gitea to\s+([^\s]+)"
+        )
+        m = re.search(pattern, content)
         if m:
-            gitea_fallback = m.group(1)
+            primary_fallback = m.group(1)
 
-    return deployed_all, gitea_fallback, pulled_image
+    return deployed_all, primary_fallback, pulled_image
 
 
 def is_version_different(current: str | None, upstream: str) -> bool:
@@ -460,33 +513,53 @@ def compare_packages(
     upstream_resolved: dict[str, tuple[str, str]],
     providers: dict[str, set[str]],
     deployed_all: dict[str, str],
-    gitea_fallback: str | None = None,
+    primary_pkg: str = "gitea",
+    primary_fallback: str | None = None,
+    primary_upstream_override: str | None = None,
 ) -> tuple[list[dict[str, str]], str, str]:
     """
     Compare expected upstream versions against currently deployed versions.
 
     Returns:
-        updated_packages: list of {"name", "package", "current", "upstream"} (gitea first if updated)
-        gitea_upstream: upstream gitea version (or "")
-        gitea_current: deployed gitea version (or "unknown")
+        updated_packages: list of {"name", "package", "current", "upstream"} (primary pkg first if updated)
+        primary_upstream: upstream version of primary_pkg (or "")
+        primary_current: deployed version of primary_pkg (or "unknown")
     """
     updated: list[dict[str, str]] = []
-    gitea_upstream = upstream_resolved.get("gitea", ("gitea", ""))[1]
-    gitea_current = "unknown"
 
-    if not deployed_all:
-        # Degraded fallback: only compare gitea against fallback version
-        gitea_current = gitea_fallback or "unknown"
-        if gitea_upstream and is_version_different(gitea_fallback, gitea_upstream):
+    if primary_upstream_override is not None:
+        primary_upstream = primary_upstream_override
+        primary_current = primary_fallback or "unknown"
+        if is_version_different(primary_fallback, primary_upstream):
+            print(f"  [UPDATE]     {primary_pkg}: {primary_current} -> {primary_upstream}")
             updated.append(
                 {
-                    "name": "gitea",
-                    "package": "gitea",
-                    "current": gitea_current,
-                    "upstream": gitea_upstream,
+                    "name": primary_pkg,
+                    "package": primary_pkg,
+                    "current": primary_current,
+                    "upstream": primary_upstream,
                 }
             )
-        return updated, gitea_upstream, gitea_current
+        else:
+            print(f"  [up-to-date] {primary_pkg}: {primary_current}")
+    else:
+        primary_upstream = upstream_resolved.get(primary_pkg, (primary_pkg, ""))[1]
+        primary_current = "unknown"
+
+    if not deployed_all:
+        # Degraded fallback (e.g. image not published yet): only compare primary package
+        if primary_upstream_override is None:
+            primary_current = primary_fallback or "unknown"
+            if primary_upstream and is_version_different(primary_fallback, primary_upstream):
+                updated.append(
+                    {
+                        "name": primary_pkg,
+                        "package": primary_pkg,
+                        "current": primary_current,
+                        "upstream": primary_upstream,
+                    }
+                )
+        return updated, primary_upstream, primary_current
 
     for pkg_name in package_names:
         concrete, upstream_ver = upstream_resolved[pkg_name]
@@ -494,15 +567,14 @@ def compare_packages(
         current_pkg = concrete
 
         if current_ver is None:
-            # Handle provider switch (e.g. a different virtual provider was installed previously)
             for alt in sorted(providers.get(pkg_name, set())):
                 if alt in deployed_all:
                     current_ver = deployed_all[alt]
                     current_pkg = alt
                     break
 
-        if pkg_name == "gitea":
-            gitea_current = current_ver or "unknown"
+        if pkg_name == primary_pkg and primary_upstream_override is None:
+            primary_current = current_ver or "unknown"
 
         label = f"{pkg_name} (via {concrete})" if concrete != pkg_name else pkg_name
         if is_version_different(current_ver, upstream_ver):
@@ -519,9 +591,9 @@ def compare_packages(
             suffix = f" [provider {current_pkg}]" if current_pkg != concrete else ""
             print(f"  [up-to-date] {label}: {current_ver}{suffix}")
 
-    # Put gitea first if updated, preserve Dockerfile order for everything else
-    updated.sort(key=lambda item: (0 if item["name"] == "gitea" else 1))
-    return updated, gitea_upstream, gitea_current
+    # Put primary package first if updated, preserve Dockerfile order for everything else
+    updated.sort(key=lambda item: (0 if item["name"] == primary_pkg else 1))
+    return updated, primary_upstream, primary_current
 
 
 def write_github_outputs(outputs: dict[str, str]) -> None:
@@ -535,17 +607,27 @@ def write_github_outputs(outputs: dict[str, str]) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Check upstream Alpine versions for all packages installed in Dockerfile."
+        description="Check upstream versions for all packages installed in an app Dockerfile."
+    )
+    parser.add_argument(
+        "--app",
+        default="gitea",
+        help="App directory/slug (default: gitea)",
     )
     parser.add_argument(
         "--dockerfile",
-        default="gitea/Dockerfile",
-        help="Path to Dockerfile (default: gitea/Dockerfile)",
+        default="",
+        help="Path to Dockerfile (default: <app>/Dockerfile)",
+    )
+    parser.add_argument(
+        "--config",
+        default="",
+        help="Path to config.yaml (default: <app>/config.yaml)",
     )
     parser.add_argument(
         "--changelog",
-        default="gitea/CHANGELOG.md",
-        help="Path to CHANGELOG.md fallback (default: gitea/CHANGELOG.md)",
+        default="",
+        help="Path to CHANGELOG.md fallback (default: <app>/CHANGELOG.md)",
     )
     parser.add_argument(
         "--base-image",
@@ -558,62 +640,100 @@ def parse_args() -> argparse.Namespace:
         dest="images",
         help="Candidate deployed Docker image(s) to check (repeatable)",
     )
+    parser.add_argument(
+        "--json-out",
+        default="",
+        help="Optional path to write structured check results as JSON",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    app = args.app.strip("/")
+    dockerfile_path = args.dockerfile or os.path.join(app, "Dockerfile")
+    config_path = args.config or os.path.join(app, "config.yaml")
+    changelog_path = args.changelog or os.path.join(app, "CHANGELOG.md")
 
-    print(f"=== Parsing packages from {args.dockerfile} ===")
-    spec = parse_dockerfile(args.dockerfile)
+    print(f"=== Parsing packages from {dockerfile_path} (app: {app}) ===")
+    spec = parse_dockerfile(dockerfile_path)
     if args.base_image:
         spec.base_image = args.base_image
 
-    if not spec.package_names:
-        print(f"::error::No apk packages found in {args.dockerfile}", file=sys.stderr)
+    pinned_runner_version = spec.args.get("GITEA_RUNNER_VERSION")
+    primary_pkg = "gitea-runner" if (app == "gitea-runner" or pinned_runner_version) else "gitea"
+
+    if not spec.package_names and not pinned_runner_version:
+        print(f"::error::No apk packages found in {dockerfile_path}", file=sys.stderr)
         return 1
 
     print(f"Base image: {spec.base_image}")
-    print(f"Tracked packages ({len(spec.package_names)}): {', '.join(spec.package_names)}")
+    print(f"Primary package (minor bump trigger): {primary_pkg}")
+    print(f"Tracked apk packages ({len(spec.package_names)}): {', '.join(spec.package_names)}")
 
-    print("\n=== Checking Upstream Alpine Package Versions ===")
-    upstream_resolved, providers = inspect_upstream(spec)
+    print("\n=== Checking Upstream Package Versions ===")
+    upstream_resolved, providers = inspect_upstream(spec) if spec.package_names else ({}, {})
+
+    primary_upstream_override: str | None = None
+    if primary_pkg == "gitea-runner":
+        primary_upstream_override = fetch_latest_gitea_runner_version()
+        print(f"Latest upstream gitea-runner release: {primary_upstream_override}")
 
     print("\n=== Checking Deployed Docker Image Packages ===")
-    candidate_images = args.images if args.images else DEFAULT_DEPLOYED_IMAGES
-    deployed_all, gitea_fallback, _ = inspect_deployed(candidate_images, args.changelog)
+    if args.images:
+        candidate_images = args.images
+    else:
+        cfg_image = read_config_image(config_path) or f"ghcr.io/jmichelp/app-{app}"
+        candidate_images = [f"{cfg_image}:latest", f"{cfg_image}:amd64-latest"]
+
+    deployed_all, primary_fallback, _ = inspect_deployed(
+        candidate_images,
+        changelog_path,
+        primary_pkg=primary_pkg,
+        pinned_primary_version=pinned_runner_version,
+    )
 
     print("\n=== Version Comparison ===")
-    updated_packages, gitea_upstream, gitea_current = compare_packages(
+    updated_packages, primary_upstream, primary_current = compare_packages(
         spec.package_names,
         upstream_resolved,
         providers,
         deployed_all,
-        gitea_fallback=gitea_fallback,
+        primary_pkg=primary_pkg,
+        primary_fallback=primary_fallback,
+        primary_upstream_override=primary_upstream_override,
     )
 
     update_available = len(updated_packages) > 0
-    gitea_updated = any(p["name"] == "gitea" for p in updated_packages)
-    bump_type = ("minor" if gitea_updated else "patch") if update_available else ""
+    primary_updated = any(p["name"] == primary_pkg for p in updated_packages)
+    bump_type = ("minor" if primary_updated else "patch") if update_available else ""
 
     if update_available:
         names = ", ".join(p["name"] for p in updated_packages)
         print(
-            f"\nUpdates available ({len(updated_packages)} package(s): {names}). "
-            f"Bump type: {bump_type} (gitea updated: {str(gitea_updated).lower()})."
+            f"\nUpdates available for {app} ({len(updated_packages)} package(s): {names}). "
+            f"Bump type: {bump_type} ({primary_pkg} updated: {str(primary_updated).lower()})."
         )
     else:
-        print("\nAll Dockerfile packages are up to date. No update needed.")
+        print(f"\nAll packages for {app} are up to date. No update needed.")
 
+    updated_packages_json = json.dumps(updated_packages, separators=(",", ":"))
     outputs = {
+        "app": app,
         "update_available": "true" if update_available else "false",
         "bump_type": bump_type,
-        "gitea_updated": "true" if gitea_updated else "false",
-        "updated_packages": json.dumps(updated_packages, separators=(",", ":")),
-        "upstream_version": gitea_upstream,
-        "current_version": gitea_current,
+        "primary_updated": "true" if primary_updated else "false",
+        "gitea_updated": "true" if primary_updated else "false",
+        "updated_packages": updated_packages_json,
+        "upstream_version": primary_upstream,
+        "current_version": primary_current,
     }
     write_github_outputs(outputs)
+
+    if args.json_out:
+        with open(args.json_out, "w", encoding="utf-8") as f:
+            json.dump(outputs, f)
+
     return 0
 
 

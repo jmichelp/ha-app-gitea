@@ -3,30 +3,43 @@ name: Update Package Versions
 on:
   workflow_call:
     inputs:
+      app:
+        description: "App directory/slug (e.g. gitea or gitea-runner)"
+        type: string
+        default: gitea
+        required: false
       bump_type:
-        description: "Version bump type (minor if gitea updated, patch otherwise)"
+        description: "Version bump type (minor if primary package updated, patch otherwise)"
         type: string
         required: false
       updated_packages:
-        description: "JSON array of updated Alpine packages"
+        description: "JSON array of updated packages"
         type: string
         required: false
       upstream_version:
-        description: "Upstream Gitea package version from Alpine"
+        description: "Upstream primary package version"
         type: string
         required: false
       current_version:
-        description: "Current Gitea package version running in Docker"
+        description: "Current primary package version running in Docker"
         type: string
         required: false
   workflow_dispatch:
     inputs:
+      app:
+        description: "App to update"
+        type: choice
+        options:
+          - gitea
+          - gitea-runner
+        default: gitea
+        required: true
       upstream_version:
-        description: "Manual Gitea version override (optional; leave empty to auto-detect all Dockerfile packages)"
+        description: "Manual primary version override (optional; leave empty to auto-detect all Dockerfile packages)"
         type: string
         required: false
       bump_type:
-        description: "Version bump type (auto = minor iff gitea updated, else patch)"
+        description: "Version bump type (auto = minor iff primary package updated, else patch)"
         type: choice
         options:
           - auto
@@ -40,7 +53,7 @@ permissions:
 
 jobs:
   create-pr:
-    name: Bump version and create PR
+    name: Bump version and create PR (${{ inputs.app || 'gitea' }})
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -52,11 +65,15 @@ jobs:
       - name: Resolve package updates
         id: versions
         env:
+          INPUT_APP: ${{ inputs.app }}
           INPUT_BUMP_TYPE: ${{ inputs.bump_type }}
           INPUT_UPDATED_PACKAGES: ${{ inputs.updated_packages }}
           INPUT_UPSTREAM_VERSION: ${{ inputs.upstream_version }}
           INPUT_CURRENT_VERSION: ${{ inputs.current_version }}
         run: |
+          APP="${INPUT_APP:-gitea}"
+          echo "app=${APP}" >> "$GITHUB_OUTPUT"
+
           if [ -n "$INPUT_UPDATED_PACKAGES" ] && [ "$INPUT_UPDATED_PACKAGES" != "[]" ]; then
             echo "update_available=true" >> "$GITHUB_OUTPUT"
             echo "updated_packages=$INPUT_UPDATED_PACKAGES" >> "$GITHUB_OUTPUT"
@@ -70,10 +87,8 @@ jobs:
             echo "upstream_version=$INPUT_UPSTREAM_VERSION" >> "$GITHUB_OUTPUT"
             echo "current_version=${INPUT_CURRENT_VERSION:-unknown}" >> "$GITHUB_OUTPUT"
           else
-            echo "No package updates provided; detecting updates from gitea/Dockerfile..."
-            python3 .github/scripts/check-upstream.py \
-              --dockerfile gitea/Dockerfile \
-              --changelog gitea/CHANGELOG.md
+            echo "No package updates provided; detecting updates from ${APP}/Dockerfile..."
+            python3 .github/scripts/check-upstream.py --app "${APP}"
             if [ "$INPUT_BUMP_TYPE" = "minor" ] || [ "$INPUT_BUMP_TYPE" = "patch" ]; then
               echo "bump_type=$INPUT_BUMP_TYPE" >> "$GITHUB_OUTPUT"
             fi
@@ -83,12 +98,13 @@ jobs:
         id: bump
         if: steps.versions.outputs.update_available == 'true'
         env:
+          APP: ${{ steps.versions.outputs.app }}
           BUMP_TYPE: ${{ steps.versions.outputs.bump_type }}
           UPDATED_PACKAGES: ${{ steps.versions.outputs.updated_packages }}
           UPSTREAM_VERSION: ${{ steps.versions.outputs.upstream_version }}
           CURRENT_VERSION: ${{ steps.versions.outputs.current_version }}
         run: |
-          set -- --bump-type "${BUMP_TYPE:-auto}"
+          set -- --app "${APP}" --bump-type "${BUMP_TYPE:-auto}"
           if [ -n "$UPDATED_PACKAGES" ]; then
             set -- "$@" --updated-packages "$UPDATED_PACKAGES"
           else
@@ -104,6 +120,6 @@ jobs:
           commit-message: ${{ steps.bump.outputs.commit_message }}
           title: ${{ steps.bump.outputs.pr_title }}
           body: ${{ steps.bump.outputs.pr_body }}
-          branch: "update-gitea-${{ steps.bump.outputs.new_addon_version }}"
+          branch: "update-${{ steps.versions.outputs.app }}-${{ steps.bump.outputs.new_addon_version }}"
           delete-branch: true
           base: main

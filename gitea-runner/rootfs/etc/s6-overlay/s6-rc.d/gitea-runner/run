@@ -1,0 +1,46 @@
+#!/command/with-contenv bashio
+# shellcheck shell=bash
+# ==============================================================================
+# Home Assistant App: Gitea Runner
+# Service run script for Gitea Runner daemon
+# ==============================================================================
+
+bashio::log.info "Starting Gitea Runner daemon..."
+
+export HOME="/data"
+cd /data || bashio::exit.nok "Failed to change directory to /data"
+
+DOCKER_MODE=$(bashio::config 'docker_mode')
+if [ "${DOCKER_MODE}" = "dind" ]; then
+    export DOCKER_HOST="unix:///run/docker.sock"
+
+    bashio::log.info "Waiting for embedded Docker daemon to become ready..."
+    READY="false"
+    for _ in $(seq 1 60); do
+        if docker info >/dev/null 2>&1; then
+            READY="true"
+            break
+        fi
+        sleep 1
+    done
+
+    if [ "${READY}" != "true" ]; then
+        bashio::exit.nok "Embedded Docker daemon did not become ready within 60 seconds."
+    fi
+    bashio::log.info "Embedded Docker daemon is ready."
+
+    if bashio::config.true 'docker_prune_on_start'; then
+        bashio::log.info "Pruning stopped containers, dangling images, and unused networks..."
+        docker container prune -f >/dev/null 2>&1 || true
+        docker image prune -f >/dev/null 2>&1 || true
+        docker network prune -f >/dev/null 2>&1 || true
+    fi
+fi
+
+LABELS_CSV=$(jq -r '(.labels // []) | join(",")' /data/options.json)
+DAEMON_ARGS=(--config /data/config.yaml)
+if [ -n "${LABELS_CSV}" ]; then
+    DAEMON_ARGS+=(--labels "${LABELS_CSV}")
+fi
+
+exec /usr/local/bin/gitea-runner daemon "${DAEMON_ARGS[@]}"

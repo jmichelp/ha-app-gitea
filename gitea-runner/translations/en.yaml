@@ -1,0 +1,70 @@
+configuration:
+  instance_url:
+    name: Gitea Instance URL
+    description: URL of your Gitea instance (e.g. `https://gitea.example.com` or `http://homeassistant.local:3000`).
+  registration_token:
+    name: Registration Token
+    description: Runner registration token generated in Gitea (`Site Administration` → `Actions` → `Runners` → `Create new runner`, or at org/repo level). Required on first start or when changing `instance_url`; may be left empty once registered.
+  runner_name:
+    name: Runner Name
+    description: Display name for this runner in Gitea Actions.
+  labels:
+    name: Runner Labels
+    description: List of `label:executor` mappings (e.g. `ubuntu-latest:docker://docker.gitea.com/runner-images:ubuntu-latest` for Docker jobs, or `linux-host:host` to run jobs directly inside this app without Docker).
+  capacity:
+    name: Job Capacity
+    description: Maximum number of workflow jobs this runner executes concurrently (1–32).
+  log_level:
+    name: Log Level
+    description: Logging verbosity for the `gitea-runner` daemon (`trace`, `debug`, `info`, `warn`, `error`).
+  insecure:
+    name: Skip TLS Verification
+    description: Bypass TLS certificate validation when connecting to the Gitea instance (useful for self-signed certificates).
+  ca_file:
+    name: Custom CA Certificate File
+    description: Optional PEM CA certificate file in `/ssl/` (e.g. `ca.crt`) or absolute path to trust a private CA for your Gitea instance.
+  cache_enabled:
+    name: Enable Actions Cache Server
+    description: Run the built-in cache server for `actions/cache` storing cache blobs in `/data/cache`.
+  cache_host:
+    name: Cache Server Host
+    description: Optional IP or hostname job containers use to reach the built-in cache server (auto-detected if empty).
+  cache_port:
+    name: Cache Server Port
+    description: Optional fixed port for the built-in cache server (random free port if omitted).
+  docker_mode:
+    name: Docker Execution Mode
+    description: "`dind` runs an isolated Docker daemon inside this app (requires Protection Mode disabled); `external` connects to a remote `docker_host`; `disabled` disables Docker (host-mode `:host` labels only)."
+  docker_host:
+    name: External Docker Host
+    description: Remote Docker daemon address used when `docker_mode` is set to `external` (e.g. `tcp://docker.local:2375`).
+  allow_job_docker:
+    name: Expose Inner Docker Socket to Jobs
+    description: In `dind` mode, mount the isolated inner Docker socket into workflow job containers so jobs can run `docker build` / `docker compose`. Disabled by default for stronger isolation.
+  docker_prune_on_start:
+    name: Prune Unused Docker Artifacts on Startup
+    description: In `dind` mode, prune stopped containers, dangling images, and unused networks on startup while preserving tagged runner images.
+  min_free_disk_space_mb:
+    name: Minimum Free Disk Space (MiB)
+    description: Pause picking up new jobs when free space drops below this threshold (`0` disables the check).
+  dind_subnet:
+    name: DinD Network Subnet
+    description: Optional CIDR address pool for the internal DinD Docker daemon (default `10.89.0.0/16`, chosen to avoid colliding with Home Assistant networks).
+  docker_network:
+    name: Docker Network
+    description: Optional Docker network to attach job containers to (`host`, `bridge`, or custom network name; empty creates a per-job network automatically).
+  docker_privileged:
+    name: Privileged Job Containers
+    description: Launch Docker job containers in privileged mode (use with caution).
+  docker_force_pull:
+    name: Force Pull Job Images
+    description: Always pull Docker job images even if already cached locally.
+  docker_options:
+    name: Extra Docker Options
+    description: Optional extra arguments passed when starting job containers (e.g. `--add-host=gitea.local:host-gateway`).
+  valid_volumes:
+    name: Allowed Container Volumes
+    description: Glob patterns of volumes/bind mounts that workflow containers are permitted to mount (empty allows none; `**` allows any).
+  env_vars:
+    name: Extra Job Environment Variables
+    description: Extra environment variables injected into every workflow job in `KEY=VALUE` format.

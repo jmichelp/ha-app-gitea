@@ -18,12 +18,25 @@ This repository contains the following apps for Home Assistant:
 
 Self-hosted Git service with code repositories, issues, pull requests, and Git LFS support.
 
+### [Gitea Runner app](./gitea-runner)
+
+[![GitHub Release][releases-shield]][releases]
+![Project Stage][runner-stage-shield]
+
+![Supports aarch64 Architecture][aarch64-shield]
+![Supports amd64 Architecture][amd64-shield]
+![Project Maintenance][maintenance-shield]
+[![GitHub Activity][commits-shield]][commits]
+
+Self-hosted Gitea Actions runner with isolated Docker-in-Docker (or remote/host-mode) to execute CI/CD workflows.
+
 [aarch64-shield]: https://img.shields.io/badge/aarch64-yes-green.svg
 [amd64-shield]: https://img.shields.io/badge/amd64-yes-green.svg
 [commits-shield]: https://img.shields.io/github/commit-activity/y/jmichelp/ha-app-gitea.svg
 [commits]: https://github.com/jmichelp/ha-app-gitea/commits/main
 [maintenance-shield]: https://img.shields.io/maintenance/yes/2026.svg
 [project-stage-shield]: https://img.shields.io/badge/project%20stage-stable-green.svg
+[runner-stage-shield]: https://img.shields.io/badge/project%20stage-experimental-yellow.svg
 [releases-shield]: https://img.shields.io/github/release/jmichelp/ha-app-gitea.svg
 [releases]: https://github.com/jmichelp/ha-app-gitea/releases
 

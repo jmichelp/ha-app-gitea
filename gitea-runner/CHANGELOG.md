@@ -1,0 +1,9 @@
+<!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
+
+## 0.1.0
+
+- Initial release with Gitea Runner 6.1.0
+- Embedded Docker-in-Docker (`docker_mode: dind`) isolated from Home Assistant's Docker daemon, with automatic `overlay2` / `fuse-overlayfs` / `vfs` storage detection and non-overlapping `10.89.0.0/16` subnet pool
+- Optional `external` (remote `docker_host`) and `disabled` (host-mode `:host`) execution modes compatible with Protection Mode
+- Automatic backup exclusion for `/data/docker`, `/data/work`, and `/data/cache`, low-disk job pause guard, and optional startup pruning
+- Automatic runner registration and persistent state under `/data/.runner`

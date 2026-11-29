@@ -1,0 +1,262 @@
+#!/command/with-contenv bashio
+# shellcheck shell=bash
+# ==============================================================================
+# Home Assistant App: Gitea Runner
+# Initialization, DinD configuration, and runner registration script
+# ==============================================================================
+
+umask 0022
+
+bashio::log.info "Initializing Gitea Runner environment..."
+
+# Ensure persistent directories exist
+mkdir -p \
+    /data/cache \
+    /data/work \
+    /data/docker \
+    /etc/docker
+
+bashio::config.require 'instance_url'
+bashio::config.require 'runner_name'
+bashio::config.require 'docker_mode'
+
+INSTANCE_URL=$(bashio::config 'instance_url')
+RUNNER_NAME=$(bashio::config 'runner_name')
+DOCKER_MODE=$(bashio::config 'docker_mode')
+REGISTRATION_TOKEN=""
+if bashio::config.has_value 'registration_token'; then
+    REGISTRATION_TOKEN=$(bashio::config 'registration_token')
+fi
+
+# Resolve optional custom CA certificate path
+CA_FILE=""
+if bashio::config.has_value 'ca_file'; then
+    CA_FILE=$(bashio::config 'ca_file')
+    if [[ "${CA_FILE}" != /* ]]; then
+        CA_FILE="/ssl/${CA_FILE}"
+    fi
+    if [ ! -f "${CA_FILE}" ]; then
+        bashio::exit.nok "Custom CA certificate file ${CA_FILE} does not exist!"
+    fi
+    bashio::log.info "Using custom CA certificate: ${CA_FILE}"
+fi
+
+# Configure Docker execution mode
+EFFECTIVE_DOCKER_HOST="-"
+ENABLE_SWEEP="false"
+HAS_DOCKER_LABELS=$(jq -r 'any((.labels // [])[]; contains(":docker://"))' /data/options.json)
+
+case "${DOCKER_MODE}" in
+    dind)
+        bashio::log.info "Docker mode: embedded Docker-in-Docker (data-root: /data/docker)"
+
+        # Verify Protection Mode is disabled (CAP_SYS_ADMIN bit 21 = 0x200000, CAP_NET_ADMIN bit 12 = 0x1000)
+        CAP_EFF_HEX=$(awk '/^CapEff:/ {print $2}' /proc/self/status 2>/dev/null || echo "0")
+        CAP_EFF_LO="0x${CAP_EFF_HEX: -8}"
+        if (( (CAP_EFF_LO & 0x200000) == 0 || (CAP_EFF_LO & 0x1000) == 0 )); then
+            bashio::exit.nok "docker_mode is set to 'dind', which requires disabling Protection Mode in the Gitea Runner app settings (missing CAP_SYS_ADMIN/CAP_NET_ADMIN). Disable Protection Mode or switch docker_mode to 'external' or 'disabled'."
+        fi
+
+        # Resolve DinD subnet pool (default avoids HA 172.30.32.0/23 and Docker default 172.17.0.0/16)
+        DIND_SUBNET="10.89.0.0/16"
+        if bashio::config.has_value 'dind_subnet'; then
+            DIND_SUBNET=$(bashio::config 'dind_subnet')
+        fi
+        SUBNET_IP="${DIND_SUBNET%/*}"
+        IFS='.' read -r o1 o2 o3 _ <<< "${SUBNET_IP}"
+        DIND_BIP="${o1}.${o2}.${o3}.1/24"
+        bashio::log.info "Configuring internal DinD daemon (bip: ${DIND_BIP}, pool: ${DIND_SUBNET})..."
+
+        jq -n \
+            --arg bip "${DIND_BIP}" \
+            --arg base "${DIND_SUBNET}" \
+            '{
+                "data-root": "/data/docker",
+                "exec-opts": ["native.cgroupdriver=cgroupfs"],
+                "bip": $bip,
+                "default-address-pools": [
+                    {"base": $base, "size": 24}
+                ],
+                "log-driver": "json-file",
+                "log-opts": {
+                    "max-size": "10m",
+                    "max-file": "3"
+                }
+            }' > /etc/docker/daemon.json
+
+        if bashio::config.true 'allow_job_docker'; then
+            bashio::log.info "Exposing inner DinD Docker socket to workflow job containers (allow_job_docker=true, sweep=true)."
+            EFFECTIVE_DOCKER_HOST="unix:///run/docker.sock"
+            ENABLE_SWEEP="true"
+        else
+            bashio::log.info "Inner DinD Docker socket is hidden from job containers (allow_job_docker=false)."
+            EFFECTIVE_DOCKER_HOST="-"
+        fi
+        ;;
+    external)
+        if ! bashio::config.has_value 'docker_host'; then
+            bashio::exit.nok "docker_mode is set to 'external', but docker_host is empty. Configure docker_host (e.g. tcp://192.168.1.50:2375)."
+        fi
+        EFFECTIVE_DOCKER_HOST=$(bashio::config 'docker_host')
+        bashio::log.info "Docker mode: external Docker daemon (${EFFECTIVE_DOCKER_HOST})"
+        ;;
+    disabled)
+        bashio::log.info "Docker mode: disabled (host-mode ':host' jobs only)"
+        EFFECTIVE_DOCKER_HOST="-"
+        if [ "${HAS_DOCKER_LABELS}" = "true" ]; then
+            bashio::log.warning "Docker-based ':docker://' labels are configured while docker_mode is 'disabled'. Switch labels to ':host' or enable docker_mode."
+        fi
+        ;;
+    *)
+        bashio::exit.nok "Unsupported docker_mode: ${DOCKER_MODE}"
+        ;;
+esac
+
+# Generate /data/config.yaml from Home Assistant app options
+# Note: gitea-runner expands ${VAR} in config values; escape '${' as '$${'.
+bashio::log.info "Generating Gitea Runner configuration (/data/config.yaml)..."
+jq -r \
+    --arg ca_file "${CA_FILE}" \
+    --arg docker_host "${EFFECTIVE_DOCKER_HOST}" \
+    --argjson sweep "${ENABLE_SWEEP}" '
+  def esc: tostring | gsub("\\$\\{"; "$${");
+  def q: esc | tojson;
+  def envs_obj:
+    reduce ((.env_vars // [])[]) as $item ({};
+      ($item | index("=")) as $idx |
+      if $idx != null and $idx > 0 then
+        .[$item[0:$idx]] = ($item[$idx+1:])
+      else
+        .
+      end
+    );
+
+  (.min_free_disk_space_mb // 2048) as $min_disk |
+
+  [
+    "# Generated automatically from Home Assistant app configuration",
+    "log:",
+    "  level: \((.log_level // "info") | q)",
+    "",
+    "runner:",
+    "  file: \"/data/.runner\"",
+    "  capacity: \(.capacity // 1)",
+    "  shutdown_timeout: \"20s\"",
+    "  insecure: \(.insecure // false)",
+    (if ($ca_file | length) > 0 then "  ca_file: \($ca_file | q)" else empty end),
+    (
+      envs_obj as $envs |
+      if ($envs | length) > 0 then
+        "  envs:",
+        ($envs | to_entries[] | "    \(.key | q): \(.value | q)")
+      else
+        empty
+      end
+    ),
+    (
+      (.labels // []) as $labels |
+      if ($labels | length) > 0 then
+        "  labels:",
+        ($labels[] | "    - \(q)")
+      else
+        "  labels: []"
+      end
+    ),
+    "",
+    "cache:",
+    "  enabled: \(if .cache_enabled == null then true else .cache_enabled end)",
+    "  dir: \"/data/cache\"",
+    (if (.cache_host // "") != "" then "  host: \(.cache_host | q)" else empty end),
+    "  port: \(.cache_port // 0)",
+    "",
+    "container:",
+    "  network: \((.docker_network // "") | q)",
+    "  privileged: \(.docker_privileged // false)",
+    "  options: \((.docker_options // "") | q)",
+    "  docker_host: \($docker_host | q)",
+    "  docker_timeout: \"60s\"",
+    "  force_pull: \(.docker_force_pull // false)",
+    "  sweep: \($sweep)",
+    (
+      (.valid_volumes // []) as $vols |
+      if ($vols | length) > 0 then
+        "  valid_volumes:",
+        ($vols[] | "    - \(q)")
+      else
+        "  valid_volumes: []"
+      end
+    ),
+    "",
+    "host:",
+    "  workdir_parent: \"/data/work\"",
+    "",
+    "health_check:",
+    "  enabled: \(if $min_disk > 0 then true else false end)",
+    (if $min_disk > 0 then "  min_free_disk_space_mb: \($min_disk)" else empty end)
+  ] | join("\n")
+' /data/options.json > /data/config.yaml
+
+chmod 600 /data/config.yaml 2>/dev/null || true
+
+# Check existing runner registration state
+RUNNER_FILE="/data/.runner"
+NEED_REGISTER="false"
+
+if [ -s "${RUNNER_FILE}" ]; then
+    REGISTERED_ADDR=$(jq -r '.address // empty' "${RUNNER_FILE}" 2>/dev/null || true)
+    if [ -n "${REGISTERED_ADDR}" ] && [ "${REGISTERED_ADDR%/}" != "${INSTANCE_URL%/}" ]; then
+        bashio::log.info "Configured instance_url (${INSTANCE_URL}) differs from registered address (${REGISTERED_ADDR})."
+        if [ -z "${REGISTRATION_TOKEN}" ]; then
+            bashio::exit.nok "instance_url changed, but registration_token is empty. Provide a new registration token to re-register with ${INSTANCE_URL}."
+        fi
+        bashio::log.info "Removing old registration state to re-register with ${INSTANCE_URL}..."
+        rm -f "${RUNNER_FILE}"
+        NEED_REGISTER="true"
+    else
+        bashio::log.info "Runner already registered with ${REGISTERED_ADDR:-${INSTANCE_URL}}."
+    fi
+else
+    NEED_REGISTER="true"
+fi
+
+if [ "${NEED_REGISTER}" = "true" ]; then
+    if [ -z "${REGISTRATION_TOKEN}" ]; then
+        bashio::exit.nok "registration_token is required for initial registration. Generate a token in Gitea (Site Administration -> Actions -> Runners -> Create new runner) and set it in the app configuration."
+    fi
+
+    LABELS_CSV=$(jq -r '(.labels // []) | join(",")' /data/options.json)
+    REGISTER_ARGS=(
+        --config /data/config.yaml
+        --no-interactive
+        --instance "${INSTANCE_URL}"
+        --name "${RUNNER_NAME}"
+    )
+    if [ -n "${LABELS_CSV}" ]; then
+        REGISTER_ARGS+=(--labels "${LABELS_CSV}")
+    fi
+
+    bashio::log.info "Registering runner '${RUNNER_NAME}' with ${INSTANCE_URL}..."
+    export GITEA_RUNNER_REGISTRATION_TOKEN="${REGISTRATION_TOKEN}"
+
+    MAX_ATTEMPTS=10
+    REGISTERED="false"
+    for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+        if /usr/local/bin/gitea-runner register "${REGISTER_ARGS[@]}"; then
+            REGISTERED="true"
+            break
+        fi
+        if [ "${attempt}" -lt "${MAX_ATTEMPTS}" ]; then
+            bashio::log.warning "Registration attempt ${attempt}/${MAX_ATTEMPTS} failed; retrying in 5 seconds..."
+            sleep 5
+        fi
+    done
+
+    unset GITEA_RUNNER_REGISTRATION_TOKEN
+
+    if [ "${REGISTERED}" != "true" ]; then
+        bashio::exit.nok "Failed to register Gitea Runner after ${MAX_ATTEMPTS} attempts."
+    fi
+    bashio::log.info "Gitea Runner registered successfully."
+fi
+
+chmod 600 "${RUNNER_FILE}" 2>/dev/null || true

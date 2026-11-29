@@ -1,0 +1,74 @@
+#!/command/with-contenv bashio
+# shellcheck shell=bash
+# ==============================================================================
+# Home Assistant App: Gitea Runner
+# Embedded Docker-in-Docker (dockerd) service run script
+# ==============================================================================
+
+DOCKER_MODE=$(bashio::config 'docker_mode')
+if [ "${DOCKER_MODE}" != "dind" ]; then
+    bashio::log.info "Embedded dockerd disabled (docker_mode=${DOCKER_MODE})."
+    exec sleep infinity
+fi
+
+bashio::log.info "Starting embedded Docker-in-Docker daemon..."
+
+# Clean stale PID and socket files after an unclean shutdown
+rm -f /run/docker.pid /var/run/docker.pid /run/docker.sock /run/docker/containerd/containerd.pid 2>/dev/null || true
+
+# Inform containerd/runc that we are running inside a container
+export container=docker
+
+# Ensure /tmp is a writable exec/dev tmpfs
+if ! mountpoint -q /tmp 2>/dev/null; then
+    mount -t tmpfs none /tmp 2>/dev/null || true
+fi
+
+# Remount /sys/fs/cgroup read-write if Supervisor mounted it read-only, then enable cgroup v2 nesting
+if [ -d /sys/fs/cgroup ]; then
+    mount -o remount,rw /sys/fs/cgroup 2>/dev/null || true
+fi
+if [ -f /sys/fs/cgroup/cgroup.controllers ] && [ -w /sys/fs/cgroup ]; then
+    mkdir -p /sys/fs/cgroup/init 2>/dev/null || true
+    if [ -w /sys/fs/cgroup/cgroup.subtree_control ]; then
+        for _ in $(seq 1 10); do
+            xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true
+            if sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+fi
+
+# Allow ip_forward configuration if currently disabled and /proc/sys is read-only
+if [ -f /proc/sys/net/ipv4/ip_forward ] && [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 1)" = "0" ]; then
+    mount -o remount,rw /proc/sys 2>/dev/null || true
+fi
+
+# Mark root mount propagation shared for nested container mounts
+mount --make-rshared / 2>/dev/null || true
+
+# Probe best supported storage driver on /data/docker (overlay2 -> fuse-overlayfs -> vfs)
+STORAGE_DRIVER="vfs"
+PROBE_DIR="/data/docker/.overlay-probe"
+rm -rf "${PROBE_DIR}" 2>/dev/null || true
+mkdir -p "${PROBE_DIR}/lower" "${PROBE_DIR}/upper" "${PROBE_DIR}/work" "${PROBE_DIR}/merged"
+if mount -t overlay overlay \
+    -o "lowerdir=${PROBE_DIR}/lower,upperdir=${PROBE_DIR}/upper,workdir=${PROBE_DIR}/work" \
+    "${PROBE_DIR}/merged" 2>/dev/null; then
+    umount "${PROBE_DIR}/merged" 2>/dev/null || true
+    STORAGE_DRIVER="overlay2"
+elif [ -c /dev/fuse ] && command -v fuse-overlayfs >/dev/null 2>&1; then
+    STORAGE_DRIVER="fuse-overlayfs"
+    bashio::log.warning "Kernel overlay2 unavailable on /data/docker; falling back to fuse-overlayfs."
+else
+    bashio::log.warning "overlay2 and fuse-overlayfs unavailable on /data/docker; falling back to vfs (slower disk usage)."
+fi
+rm -rf "${PROBE_DIR}" 2>/dev/null || true
+
+bashio::log.info "Launching dockerd (storage-driver=${STORAGE_DRIVER}, socket=unix:///run/docker.sock)..."
+exec /usr/bin/dockerd \
+    --host=unix:///run/docker.sock \
+    --pidfile=/run/docker.pid \
+    --storage-driver="${STORAGE_DRIVER}"

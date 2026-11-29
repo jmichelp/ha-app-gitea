@@ -11,37 +11,80 @@ permissions:
 
 jobs:
   check:
-    name: Check for Alpine package updates
+    name: Check for upstream package updates
     runs-on: ubuntu-latest
     outputs:
-      update_available: ${{ steps.check.outputs.update_available }}
-      bump_type: ${{ steps.check.outputs.bump_type }}
-      gitea_updated: ${{ steps.check.outputs.gitea_updated }}
-      updated_packages: ${{ steps.check.outputs.updated_packages }}
-      upstream_version: ${{ steps.check.outputs.upstream_version }}
-      current_version: ${{ steps.check.outputs.current_version }}
+      has_updates: ${{ steps.check.outputs.has_updates }}
+      updates_matrix: ${{ steps.check.outputs.updates_matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Check upstream Alpine and Docker package versions
+      - name: Find app directories
+        id: apps
+        uses: home-assistant/actions/helpers/find-addons@07f46fd2e19967768b5fd3000f91f857452b767c # master
+
+      - name: Check upstream package versions for all apps
         id: check
+        env:
+          APPS: ${{ steps.apps.outputs.addons }}
         run: |
-          python3 .github/scripts/check-upstream.py \
-            --dockerfile gitea/Dockerfile \
-            --changelog gitea/CHANGELOG.md
+          TMP_DIR=$(mktemp -d)
+          RESULTS=()
+
+          for app in ${APPS}; do
+            echo "========================================"
+            echo "Checking app: ${app}"
+            echo "========================================"
+            OUT_JSON="${TMP_DIR}/${app}.json"
+            GITHUB_OUTPUT="" python3 .github/scripts/check-upstream.py \
+              --app "${app}" \
+              --json-out "${OUT_JSON}"
+            RESULTS+=("${OUT_JSON}")
+          done
+
+          python3 - "${RESULTS[@]}" <<'PY'
+          import json
+          import os
+          import sys
+
+          updates = []
+          for path in sys.argv[1:]:
+              with open(path, "r", encoding="utf-8") as f:
+                  item = json.load(f)
+              if item.get("update_available") == "true":
+                  updates.append(
+                      {
+                          "app": item["app"],
+                          "bump_type": item["bump_type"],
+                          "updated_packages": item["updated_packages"],
+                          "upstream_version": item["upstream_version"],
+                          "current_version": item["current_version"],
+                      }
+                  )
+
+          github_output = os.environ["GITHUB_OUTPUT"]
+          with open(github_output, "a", encoding="utf-8") as f:
+              f.write(f"has_updates={'true' if updates else 'false'}\n")
+              f.write(f"updates_matrix={json.dumps(updates, separators=(',', ':'))}\n")
+          PY
 
   update:
-    name: Trigger update workflow
+    name: Trigger update workflow (${{ matrix.item.app }})
     needs: check
-    if: needs.check.outputs.update_available == 'true'
+    if: needs.check.outputs.has_updates == 'true'
     permissions:
       contents: write
       pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.check.outputs.updates_matrix) }}
     uses: ./.github/workflows/update-version.yaml
     with:
-      bump_type: ${{ needs.check.outputs.bump_type }}
-      updated_packages: ${{ needs.check.outputs.updated_packages }}
-      upstream_version: ${{ needs.check.outputs.upstream_version }}
-      current_version: ${{ needs.check.outputs.current_version }}
+      app: ${{ matrix.item.app }}
+      bump_type: ${{ matrix.item.bump_type }}
+      updated_packages: ${{ matrix.item.updated_packages }}
+      upstream_version: ${{ matrix.item.upstream_version }}
+      current_version: ${{ matrix.item.current_version }}
     secrets: inherit
