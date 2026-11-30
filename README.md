@@ -20,7 +20,7 @@ Self-hosted Git service with code repositories, issues, pull requests, and Git L
 
 ### [Gitea Runner app](./gitea-runner)
 
-[![GitHub Release][releases-shield]][releases]
+[![Gitea Runner Release][runner-releases-shield]][releases]
 ![Project Stage][runner-stage-shield]
 
 ![Supports aarch64 Architecture][aarch64-shield]
@@ -38,5 +38,6 @@ Self-hosted Gitea Actions runner with isolated Docker-in-Docker (or remote/host-
 [project-stage-shield]: https://img.shields.io/badge/project%20stage-stable-green.svg
 [runner-stage-shield]: https://img.shields.io/badge/project%20stage-experimental-yellow.svg
 [releases-shield]: https://img.shields.io/github/release/jmichelp/ha-app-gitea.svg
+[runner-releases-shield]: https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjmichelp%2Fha-app-gitea%2Fmain%2Fgitea-runner%2Fconfig.yaml&query=%24.version&prefix=v&label=release
 [releases]: https://github.com/jmichelp/ha-app-gitea/releases
 

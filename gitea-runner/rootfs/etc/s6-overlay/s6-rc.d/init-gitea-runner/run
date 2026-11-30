@@ -265,7 +265,14 @@ if [ "${NEED_REGISTER}" = "true" ]; then
     fi
     bashio::log.info "Gitea Runner registered successfully."
     if bashio::config.true 'force_reregister'; then
-        bashio::log.warning "Remember to disable 'force_reregister' in the app configuration so the runner does not re-register on every restart."
+        bashio::log.info "Resetting 'force_reregister' back to false via Supervisor API..."
+        if declare -F bashio::app.option >/dev/null 2>&1; then
+            bashio::app.option 'force_reregister' '^false' \
+                || bashio::log.warning "Failed to automatically reset 'force_reregister'; please disable it manually."
+        else
+            bashio::addon.option 'force_reregister' '^false' \
+                || bashio::log.warning "Failed to automatically reset 'force_reregister'; please disable it manually."
+        fi
     fi
 fi
 

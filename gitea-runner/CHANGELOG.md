@@ -3,7 +3,7 @@
 ## 0.1.1
 
 - Remount `/proc/sys` read-write for embedded DinD so container networking can configure `net.ipv6.conf.eth0.disable_ipv6`
-- Add `force_reregister` option to re-register the runner with a new scope/token
+- Add `force_reregister` option to re-register the runner with a new scope/token (automatically resets back to `false` after successful registration)
 - Remove default Docker capabilities (`AUDIT_WRITE`, `MKNOD`, `SETFCAP`) from `privileged` list to satisfy Home Assistant app linter
 
 ## 0.1.0

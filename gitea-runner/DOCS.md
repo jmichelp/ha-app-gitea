@@ -59,7 +59,7 @@ Executes jobs directly inside the `gitea-runner` container (`bash`, `git`, `node
 | --- | --- | --- | --- |
 | `instance_url` | url | `http://homeassistant.local:3000` | URL of your Gitea instance. |
 | `registration_token` | password | `""` | Registration token from Gitea (required on initial setup, when changing `instance_url`, or when `force_reregister` is enabled). |
-| `force_reregister` | boolean | `false` | Delete `/data/.runner` and re-register on startup using `registration_token` (disable again after registration succeeds). |
+| `force_reregister` | boolean | `false` | Delete `/data/.runner` and re-register on startup using `registration_token` (automatically resets back to `false` once registration succeeds). |
 | `runner_name` | string | `homeassistant-runner` | Runner name shown in Gitea. |
 | `labels` | list(string) | `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04` (`docker://...`) | List of `label:executor` mappings (`docker://...` or `host`). |
 | `capacity` | integer | `1` | Maximum concurrent workflow jobs (1–32). |

@@ -30,5 +30,5 @@ This app runs the official [Gitea Runner](https://gitea.com/gitea/runner) (`gite
 [commits]: https://github.com/jmichelp/ha-app-gitea/commits/main
 [maintenance-shield]: https://img.shields.io/maintenance/yes/2026.svg
 [project-stage-shield]: https://img.shields.io/badge/project%20stage-experimental-yellow.svg
-[releases-shield]: https://img.shields.io/github/release/jmichelp/ha-app-gitea.svg
+[releases-shield]: https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fjmichelp%2Fha-app-gitea%2Fmain%2Fgitea-runner%2Fconfig.yaml&query=%24.version&prefix=v&label=release
 [releases]: https://github.com/jmichelp/ha-app-gitea/releases
