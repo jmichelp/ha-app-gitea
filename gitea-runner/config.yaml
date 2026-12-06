@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/add-ons/configuration#add-on-config
 name: Gitea Runner
-version: "0.1.1"
+version: "0.2.0"
 slug: gitea-runner
 description: Self-hosted Gitea Actions runner with isolated Docker-in-Docker to execute CI/CD workflows
 url: "https://github.com/jmichelp/ha-app-gitea"

@@ -1,5 +1,9 @@
 <!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
 
+## 0.2.0
+
+- Update Gitea Runner to 6.2.0
+
 ## 0.1.1
 
 - Remount `/proc/sys` read-write for embedded DinD so container networking can configure `net.ipv6.conf.eth0.disable_ipv6`
