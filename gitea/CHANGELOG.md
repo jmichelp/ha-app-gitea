@@ -1,5 +1,9 @@
 <!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
 
+## 0.7.5
+
+- Update `nginx` to 1.30.8-r2
+
 ## 0.7.4
 
 - Update `nginx` to 1.30.8-r2
