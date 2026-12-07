@@ -23,7 +23,9 @@ RUN \
         "https://github.com/home-assistant/tempio/releases/download/${TEMPIO_VERSION}/tempio_${tempio_arch}" \
     && chmod a+x /usr/bin/tempio
 
-RUN apk --no-cache add \
+# Invalidate the apk layer cache on every version bump so Alpine updates are never skipped
+ARG BUILD_VERSION
+RUN : "${BUILD_VERSION:-}" && apk --no-cache add \
     bash \
     ca-certificates \
     curl \
@@ -75,7 +77,6 @@ ARG BUILD_DESCRIPTION
 ARG BUILD_NAME
 ARG BUILD_REF
 ARG BUILD_REPOSITORY
-ARG BUILD_VERSION
 
 LABEL \
     io.hass.name="${BUILD_NAME}" \
