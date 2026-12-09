@@ -1,5 +1,9 @@
 <!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
 
+## 0.7.6
+
+- Update `sqlite` to 3.54.1-r0
+
 ## 0.7.5
 
 - Update `nginx` to 1.30.8-r2
