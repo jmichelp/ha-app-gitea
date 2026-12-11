@@ -1,5 +1,9 @@
 <!-- https://developers.home-assistant.io/docs/add-ons/presentation#keeping-a-changelog -->
 
+## 0.2.1
+
+- Update `nodejs` to 24.24.0-r0
+
 ## 0.2.0
 
 - Update Gitea Runner to 6.2.0
